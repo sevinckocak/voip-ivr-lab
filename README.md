@@ -29,6 +29,11 @@ I built this lab to learn contact center and voice communication technologies ha
 | Prompt recording line (dial 3000 to record your own greeting) | `asterisk/extensions.conf` |
 | IVR menu (dial 2000): custom greeting, 1 → extension 1001, 2 → extension 1002, invalid key → "invalid" prompt and menu repeat, no input → goodbye and hang up | `asterisk/extensions.conf`, context `[ivr-main]` |
 | Network configuration (DHCP) with netplan | `netplan/01-netcfg.yaml` |
+| Host firewall (ufw): default deny incoming, only SSH 22/tcp, SIP 5060/udp and RTP 10000-20000/udp allowed | `ansible/asterisk.yml` |
+| Automated installation and configuration with Ansible (packages, Jinja2 template for pjsip.conf, dialplan, firewall, service) | `ansible/` |
+| Health check every 5 minutes with cron: restarts Asterisk if it is down, warns above 80% disk usage, logs registered phones | `scripts/healthcheck.sh` |
+| Windows PowerShell report: reachability of the VoIP server (ping, SSH port), stopped automatic services, last system errors | `scripts/servis-raporu.ps1` |
+| Root cause analysis of a codec misconfiguration incident | [`RCA.md`](RCA.md) |
 
 ### IVR call flow
 
@@ -69,7 +74,37 @@ Real problems I hit while building the lab, in the format symptom → diagnosis 
 | VM froze during install with "soft lockup – CPU stuck" | VirtualBox showed the Hyper-V (turtle) icon | Hyper-V was active on Windows, so VirtualBox ran on top of it | `bcdedit /set hypervisorlaunchtype off` and reboot |
 | Installer stuck for 15+ minutes | Installer log showed large firmware downloads at ~32 kB/s | Installer was downloading updates over a slow mobile connection | Installed offline from the ISO, connected the network afterwards |
 | IVR routed the call but the mobile softphone did not ring | The test worked when the phone screen was on | Mobile OS put the softphone to sleep, so INVITE never reached it | Disabled battery optimization for the app; real mobile softphones use push notifications |
+| Calls to 1002 failed immediately after a config change | SIP trace: PBX offered only G.729, phone answered 415; Asterisk warned "No path to translate" | Codec list restricted to G.729, no common codec and no G.729 transcoder | Rolled back with Ansible. Full write-up: [RCA.md](RCA.md) |
+| After enabling the firewall, calls to 1002 were rejected | `pjsip show contacts`: 1002 missing | Not the firewall: the phone's Wi-Fi was off, so it was not registered | Reconnected Wi-Fi; lesson: check the simple things first |
 | `cp /var/spool/asterisk/monitor/*.wav` failed | Directory permissions `drwxr-x---`, owned by `asterisk` | The shell expands `*` before `sudo` runs and could not read the directory | Used the full file name / `sudo sh -c` |
+
+## Automation and monitoring
+
+### Ansible
+
+```bash
+cd ansible
+# create secrets.yml (not in Git):
+#   pass_1001: <password>
+#   pass_1002: <password>
+ansible-playbook asterisk.yml -K
+```
+
+- Passwords are kept out of the repository in `secrets.yml` and injected into `templates/pjsip.conf.j2` (Jinja2). In production this would be Ansible Vault or a secrets manager.
+- Handlers restart Asterisk only when `pjsip.conf` changes and reload the dialplan only when `extensions.conf` changes.
+- The playbook is idempotent: the first run reported `changed=5`, the second run `changed=0`.
+
+### Health check
+
+```
+*/5 * * * * /home/sevinc/scripts/healthcheck.sh     # root crontab
+```
+
+Tested by stopping Asterisk on purpose: the script logged `HATA asterisk durmus, yeniden baslatiliyor` and the service was running again (self-healing). Client status alone is not enough for monitoring: a softphone keeps showing "online" until its next re-registration (300 s), even if the PBX is down.
+
+### PowerShell
+
+The report showed several "automatic" Windows services as stopped (updaters, trigger-start services). These are expected, which is a good example of false positives: monitoring needs tuning so real problems are not lost in noise.
 
 ## How to reproduce
 
@@ -104,10 +139,12 @@ sudo tcpdump -i enp0s3 -w call.pcap udp port 5060 or udp portrange 10000-20000
 - Linux server basics: systemd services, permissions and ownership, netplan, SSH/SCP, reading logs.
 - Designing an IVR: menus that accept input during prompts, invalid-input and timeout handling.
 - Call recordings contain personal data, so access must be restricted (the recording directory is readable only by the `asterisk` user).
+- Infrastructure as code: one idempotent playbook replaces many manual steps, and a bad change can be rolled back with one command.
+- Monitoring from the server side, self-healing, and tuning alerts to avoid false positives.
+- Writing a root cause analysis with timeline, evidence, root cause and prevention.
 
 ## Next steps
 
-- Automate the installation and configuration with Ansible
-- Bash health-check script with cron for service monitoring
-- Firewall rules for SIP and RTP with ufw, plus a documented root cause analysis
 - Deploy a containerized service on OpenShift
+- Restrict firewall rules to trusted source networks
+- Use Ansible Vault for secrets

@@ -1,0 +1,76 @@
+---
+- name: Asterisk VoIP sunucusunu kur ve yapilandir
+  hosts: localhost
+  connection: local
+  become: true
+  vars_files:
+    - secrets.yml
+
+  tasks:
+    - name: Asterisk ve ses paketlerini kur
+      ansible.builtin.apt:
+        name:
+          - asterisk
+          - asterisk-core-sounds-en-gsm
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Hat tanimlarini sablondan olustur (pjsip.conf)
+      ansible.builtin.template:
+        src: templates/pjsip.conf.j2
+        dest: /etc/asterisk/pjsip.conf
+        owner: asterisk
+        group: asterisk
+        mode: "0640"
+      notify: asterisk yeniden baslat
+
+    - name: Arama kurallarini kopyala (extensions.conf)
+      ansible.builtin.copy:
+        src: ../asterisk/extensions.conf
+        dest: /etc/asterisk/extensions.conf
+        owner: asterisk
+        group: asterisk
+        mode: "0640"
+      notify: dialplan yeniden yukle
+
+    - name: Ozel ses klasorunu olustur
+      ansible.builtin.file:
+        path: /usr/share/asterisk/sounds/custom
+        state: directory
+        owner: asterisk
+        group: asterisk
+        mode: "0755"
+
+    - name: Firewall - SSH izni
+      community.general.ufw:
+        rule: allow
+        name: OpenSSH
+
+    - name: Firewall - SIP ve RTP izinleri
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: udp
+      loop:
+        - "5060"
+        - "10000:20000"
+
+    - name: Firewall acik olsun
+      community.general.ufw:
+        state: enabled
+
+    - name: Asterisk calissin ve acilista baslasin
+      ansible.builtin.service:
+        name: asterisk
+        state: started
+        enabled: true
+
+  handlers:
+    - name: asterisk yeniden baslat
+      ansible.builtin.service:
+        name: asterisk
+        state: restarted
+
+    - name: dialplan yeniden yukle
+      ansible.builtin.command: asterisk -rx "dialplan reload"
