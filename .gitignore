@@ -1,0 +1,4 @@
+ansible/secrets.yml
+*.wav
+*.pcap
+servis-raporu-*.txt
